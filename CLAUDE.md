@@ -6,9 +6,9 @@ Session-continuity doc. Auto-loaded as project instructions at session start. Re
 
 Day 04 of Savion's 100 Day AI Build Challenge (one new app per day for 100 days). Single user (Savion).
 
-- **inventoryhero** — _one-line description (fill in)._
-- Stack: Next.js + TypeScript + Tailwind (App Router)
-- Dev / build / test commands: _(fill in once the stack is set up)_
+- **inventoryhero** — paste a product URL; a headless Playwright instance scans the page and reports whether it's in stock, with the product name/price/details and a screenshot of the page as evidence. Local-only.
+- Stack: Next.js + TypeScript + Tailwind (App Router) UI **+ a separate Python FastAPI + Playwright scanner service** (`scanner/`). Two processes, localhost only.
+- Dev commands: **Terminal 1** `cd scanner && ./run.sh` (scanner on :8000) — **Terminal 2** `npm run dev` (UI on :3000). Build/lint: `npm run build` / `npm run lint`.
 - Scaffolded: 2026-06-04
 
 ## Challenge context (constant across all 100 days)
@@ -75,17 +75,20 @@ Read every session. Propose updates to this file when ANY fire — don't wait to
 (none)
 
 ### Recently shipped
-(none yet)
+- **2026-06-04 — InventoryHero MVP, working end-to-end.** Next.js UI + Python FastAPI/Playwright scanner. Both verdict paths (JSON-LD structured data, text/button heuristics) and both states (in/out of stock) verified live against real sites, including the evidence screenshot. Local only; not yet pushed to GitHub.
 
 ## Changelog
 
 Format — date, title, root cause/motivation, plumbing (files), tradeoffs. Reading cold, future-me must understand WHY.
 
 - **2026-06-04**: Project scaffolded from the 100-day starter template.
+- **2026-06-04 — Fixed variant false-negative in JSON-LD parsing.** A Shopify multi-variant page (`nectarlife.com/products/fat-cat-soap`) reported "out of stock" while the selected variant was buyable. Root cause: each variant is its own `offers[]` entry with its own availability, and `parse_jsonld` took the FIRST offer (an out-of-stock variant) ignoring the URL's `?variant=`. Fix (`scanner/extract.py` `_apply_offers`, `scanner/main.py` `_variant_id`): match the offer whose `url`/`@id` contains `variant=<id>`; with no specific variant, aggregate (in_stock if ANY variant is in stock). Signal now names the matched variant for transparency. Verified all four nectarlife variants + single-offer regressions.
+- **2026-06-04 — Added `--disable-http2` launch flag + friendly error mapping.** Best Buy surfaced `net::ERR_HTTP2_PROTOCOL_ERROR`; the flag forces HTTP/1.1 and fixes that class of connection failures (`scanner/main.py` `_LAUNCH_ARGS`). Anti-bot sites then time out instead — `_friendly_error()` maps raw `net::ERR_*` to human guidance.
+- **2026-06-04 — Built InventoryHero (stock checker).** Two-process local architecture: Next UI (`app/page.tsx`) POSTs a URL to a Python FastAPI+Playwright service (`scanner/`) that loads the page headless, screenshots the viewport, and returns a deterministic verdict. WHY two processes / no deploy: Playwright needs a real Chromium binary (~hundreds of MB) that doesn't fit Vercel serverless, so this is local-only by design (repo link is the demo). WHY deterministic (no LLM): Savion chose JSON-LD + text heuristics — schema.org `offers.availability` is exact when present; button/markdown keyword scan is the fallback. The UI shows *which* signal drove the verdict (provenance line) for trust. Headless is env-flagged (`SCANNER_HEADLESS`) so headed is one variable away, not a refactor.
 
 ## Open threads
 
-(none yet — chronic caveats on existing code go here)
+- **Large retailers with anti-bot (Best Buy, Amazon, Walmart, Target) won't scan** — they detect headless Chromium and hang the connection (`ERR_TIMED_OUT`). Known/accepted limitation; the tool is aimed at the long tail of normal Shopify/WooCommerce/independent stores. A future upgrade path would be `playwright-stealth` or headed mode, deliberately deferred. The UI surfaces a clear "try another store" message via `_friendly_error()`.
 
 ## Gotchas
 
@@ -95,13 +98,26 @@ Pre-seeded machine/environment lessons (true on this Mac regardless of app). Add
 - **The login shell is zsh; `$VAR` holding a multi-word command does NOT word-split.** `P='npx ... cli'; $P run` fails ("no such file or directory: npx ... cli"). Write the full command inline, or use `${=P}`.
 - **`create-next-app` (and similar) reject folder names with spaces/capitals** — they derive the npm package name from the folder. Day folders are already named URL-safe (`day-NN-slug`) by the starter script, so this is avoided as long as you scaffold INTO this folder (e.g. `create-next-app .`).
 - **If a `package-lock.json` exists at `/Users/savionsmith/` (outside the project),** Next/Turbopack may pick the wrong workspace root. Fix with `turbopack.root: __dirname` in `next.config.ts` (only relevant for Next apps).
+- **System Python is 3.9.6 — no `X | None` type syntax.** PEP 604 unions in annotations need 3.10+; on 3.9 they crash Pydantic model evaluation at import. Use `typing.Optional[...]` in the scanner. (See `scanner/main.py`, `scanner/extract.py`.)
+- **ESLint flat config does NOT read `.gitignore`** and only ignores `node_modules` by default — NOT a Python `.venv`. Adding `scanner/.venv` made `npm run lint` crawl Playwright's bundled driver JS and emit ~10k errors. Fix: `globalIgnores(["scanner/**"])` in `eslint.config.mjs`. Any future in-repo venv/vendored dir needs an explicit ignore.
+- **Shopify (and similar) embed one JSON-LD `offers[]` entry PER variant, each with its own `availability`.** Reading the first offer gives a wrong verdict when variants differ in stock. Match the offer by the URL's `?variant=<id>` (against offer `url`/`@id`); fall back to "in stock if any variant is" when no variant is specified. See `_apply_offers` in `scanner/extract.py`.
+- **Headless Chromium + some CDNs = `net::ERR_HTTP2_PROTOCOL_ERROR` on `goto`.** The HTTP/2 handshake gets rejected before the page loads. Fix: launch with `--disable-http2` (in `_LAUNCH_ARGS`, `scanner/main.py`) to force HTTP/1.1. Rescues a whole class of sites. NOTE: this only fixes the *connection*; sites with real anti-bot (Best Buy etc.) then fail with `ERR_TIMED_OUT` instead — that's blocking, not fixable here. `_friendly_error()` maps both to human messages.
+- **`markdownify`'s `strip=[...]` removes the tag but KEEPS its inner text.** So stripping `nav`/`footer` still leaks their text into the markdown. To actually drop noise *content*, remove the nodes from the DOM first (we do it browser-side in the Playwright `page.evaluate` probe, cloning `document.body` and `.remove()`-ing chrome before reading `innerHTML`). Safe because buttons are scanned off the live DOM separately.
 
 ## Architecture
 
-_(document routing/state/data-flow/module boundaries once they exist)_
+Two independent local processes, no shared code:
+
+- **UI** — `app/page.tsx` (single client component). Form → `POST {SCANNER_URL}/scan {url}` → renders a result card (color-coded availability badge, name/price/details, provenance line, evidence `<img>` from a base64 data URL). Scanner base URL from `NEXT_PUBLIC_SCANNER_URL`, default `http://localhost:8000`.
+- **Scanner** — `scanner/main.py` (FastAPI). Lifespan launches ONE shared Chromium (reused across scans; `SCANNER_HEADLESS` env, default headless). Per `/scan`: regex-validate URL → fresh context (realistic UA, 1280×800) → `goto` (domcontentloaded + brief networkidle) → viewport screenshot (base64 data URL) → one `page.evaluate` probe pulling JSON-LD scripts, button/element texts, meta/title/h1, and cleaned body HTML → build `ScanResult` → close context.
+- **Verdict precedence** (`scanner/extract.py`): JSON-LD `offers.availability` (authoritative) → button-text scan → cleaned-markdown keyword scan → `unknown`. Each result reports its `source` + matched `signal`.
 
 ## Key files
 
 | Purpose | File |
 |---|---|
-| _(fill in as the app takes shape)_ | |
+| UI: form + result card (client component) | `app/page.tsx` |
+| Scanner API: FastAPI app, /scan, browser lifespan, JS page-probe | `scanner/main.py` |
+| Extraction: JSON-LD parse, availability normalize, heuristics, markdown | `scanner/extract.py` |
+| Scanner boot helper (venv + deps + Chromium + uvicorn) | `scanner/run.sh` |
+| Preview/dev server config for the UI | `.claude/launch.json` |

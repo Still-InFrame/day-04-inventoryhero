@@ -12,6 +12,8 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "next-env.d.ts",
+    // Python scanner service — not part of the Next app, and its .venv ships bundled JS.
+    "scanner/**",
   ]),
 ]);
 
